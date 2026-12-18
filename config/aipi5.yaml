@@ -378,13 +378,13 @@ screensaver:
   # Three independent idle stages, all measured from the same last activity:
   #
   #       1 minute   park person detection and release the USB camera
-  #      10 minutes  show Google Photos by day or the clock at night
+  #       5 minutes  show Google Photos by day or the clock at night
   #      30 minutes  cover the display with a black touch-wake layer
   #
   # A touch resets all three stages and restores the normal screen. It does not
   # start an assistant turn; saying the wake word still does.
   camera_timeout_seconds: 60
-  timeout_seconds: 600
+  timeout_seconds: 300
   display_off_seconds: 1800
 
   # Only matters when `camera.on_demand` is false: an on-demand camera is already
@@ -414,7 +414,7 @@ screensaver:
   # How long the active UI stays up after a touch when the reopened camera has
   # not found anybody. It matches the normal ten-minute idle-screen delay; the
   # person who tapped may be standing outside the Brio's field of view.
-  wake_grace_seconds: 600
+  wake_grace_seconds: 300
 
   # Historical name: this now makes the kiosk completely black while keeping
   # HDMI powered. The fitted panel disconnects ILITEK-TOUCH when wlopm turns
