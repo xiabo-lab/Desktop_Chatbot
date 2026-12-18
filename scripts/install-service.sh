@@ -92,22 +92,31 @@ check "display power control" "$(command -v wlopm || echo /usr/bin/wlopm)"
   exit 1
 }
 
-# The OpenAI key. Absent is a supported state — everything deterministic still
-# works — so this is a note rather than a failure, but it is the single most
-# likely reason for "it answers commands but won't talk to me".
+# The model provider's key — whichever `llm.provider` names. Absent is a
+# supported state — everything deterministic still works — so this is a note
+# rather than a failure, but it is the single most likely reason for "it
+# answers commands but won't talk to me".
 #
-# The systemd drop-in is checked too, and first, because it is the recommended
-# place and it is invisible to this shell — a deploy that put the key there
-# would otherwise be told, wrongly, that conversation is unavailable.
-KEY_DROPIN="$HOME/.config/systemd/user/aipi5.service.d/10-openai-key.conf"
-if [[ -n "${OPENAI_API_KEY:-}" ]]; then
-  echo "  ok   OpenAI key (from the environment)"
-elif grep -qs 'OPENAI_API_KEY=' "$KEY_DROPIN"; then
-  echo "  ok   OpenAI key (systemd drop-in)"
-elif [[ -f "$ROOT/openai API.txt" ]]; then
-  echo "  ok   OpenAI key (openai API.txt)"
+# The systemd drop-ins are checked too, because that is the recommended place
+# and it is invisible to this shell — a deploy that put the key there would
+# otherwise be told, wrongly, that conversation is unavailable. Any file in the
+# unit's .d directory counts, whatever it is called.
+PROVIDER="$("$ROOT/.venv/bin/python" -c 'from aipi5.core import config; print(config.load().llm.provider)' 2>/dev/null || echo anthropic)"
+if [[ "$PROVIDER" == "openai" ]]; then
+  KEY_VAR=OPENAI_API_KEY; KEY_FILE="openai API.txt"; KEY_NAME=OpenAI
 else
-  echo "  --   OpenAI key (not found; conversation will be unavailable)"
+  KEY_VAR=ANTHROPIC_API_KEY; KEY_FILE="anthropic API.txt"; KEY_NAME=Claude
+fi
+DROPIN_DIR="$HOME/.config/systemd/user/aipi5.service.d"
+if [[ -n "${!KEY_VAR:-}" ]]; then
+  echo "  ok   $KEY_NAME key (from the environment)"
+elif grep -qs "^Environment=\"\?$KEY_VAR=" "$DROPIN_DIR"/*.conf; then
+  echo "  ok   $KEY_NAME key (systemd drop-in)"
+elif [[ -f "$ROOT/$KEY_FILE" ]]; then
+  echo "  ok   $KEY_NAME key ($KEY_FILE)"
+else
+  echo "  --   $KEY_NAME key (no $KEY_VAR; conversation will be unavailable — see"
+  echo "       docs/raspberry-pi-deployment.md, step 6)"
 fi
 
 # The units hardcode %h/AIPI5; anywhere else and they point at nothing.

@@ -207,10 +207,13 @@ cat <<NOTE
 
       ssh $HOST 'journalctl --user -u aipi5 -f'
 
-  The API key is not deployed by this script. Keep it out of the project directory:
+  The API key is not deployed by this script. On the Pi, put it in:
 
-      ssh $HOST 'mkdir -p ~/.config/aipi5 && systemctl --user edit aipi5'
-      # [Service]
-      # Environment=ANTHROPIC_API_KEY=sk-ant-...
+      ~/.config/systemd/user/aipi5.service.d/10-anthropic-key.conf
+      [Service]
+      Environment=ANTHROPIC_API_KEY=sk-ant-...
+
+  then 'systemctl --user daemon-reload && systemctl --user restart aipi5'.
+  Step 6 of docs/raspberry-pi-deployment.md has the exact commands.
 
 NOTE

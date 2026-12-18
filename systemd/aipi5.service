@@ -72,19 +72,19 @@ WorkingDirectory=%h/AIPI5
 # one-line change to a drop-in rather than an edit to the code.
 Environment=AIA_HOME=%h/AI_Assit
 
-# The OpenAI key. Read from the environment first and from a key file beside
-# the project second — see `credentials()` in aipi5/core/config.py. This unit
-# supplies neither, deliberately: the file is the deployed mechanism and it is
-# in .gitignore. To use the environment instead, put the key in a drop-in that
-# is not in source control:
+# The model provider's key (Claude by default). Read from the environment first
+# and from a key file beside the project second — see `credentials()` in
+# aipi5/core/config.py. This unit supplies neither, deliberately: keys stay out
+# of source control. Put it in a drop-in file of its own — writing the file is
+# more reliable than `systemctl --user edit`, which discards anything typed
+# below its marker line:
 #
-#     systemctl --user edit aipi5
+#     ~/.config/systemd/user/aipi5.service.d/10-anthropic-key.conf
 #     [Service]
-#     Environment=OPENAI_API_KEY=sk-...
+#     Environment=ANTHROPIC_API_KEY=sk-ant-...
 #
-# EnvironmentFile is the other option and is better if more than one service
-# needs it:
-#     EnvironmentFile=-%h/.config/aipi5/env
+# then `systemctl --user daemon-reload`. Step 6 of
+# docs/raspberry-pi-deployment.md has the exact commands.
 
 # Keep captured utterances. The only honest input for diagnosing a
 # misrecognition after the fact, since the alternative is asking the user to
@@ -106,7 +106,7 @@ Restart=on-failure
 RestartSec=5
 
 # Loading the Vosk wake model, the SenseVoice graph, both Piper voices, the
-# camera, the Hailo device, and one round trip to the OpenAI API to check the
+# camera, the Hailo device, and one round trip to the model provider to check the
 # model name. Cold, on an SD card, this is not fast.
 TimeoutStartSec=180
 

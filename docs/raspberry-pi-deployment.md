@@ -5,18 +5,41 @@ the AIA voice runtime and AIPI5, and optionally enables Tailscale video calls.
 It assumes a 64-bit Raspberry Pi OS Trixie desktop image. AIPI5's touchscreen
 UI runs in the user's Wayland desktop session.
 
+You need two machines: the **Pi**, and a **development computer** that holds
+the AIPI5 checkout and pushes it to the Pi. Commands are marked with where
+they run.
+
+## 0. Hardware
+
+- Raspberry Pi 5 with the Raspberry Pi AI HAT+ 2 (Hailo-10H).
+- A touchscreen. The UI is laid out for **1280x800**; for another size, change
+  `display:` in `config/aipi5.yaml` (step 5).
+- Logitech BRIO webcam on USB.
+- **A USB microphone whose name is `USB Microphone` or `USB PnP Sound Device`**
+  (for example a TI PCM2902 adapter). AIA picks its microphone by these names
+  and does not use the BRIO's built-in microphone, so without one of these the
+  assistant cannot hear, even though the service reports `active`.
+- A speaker (HDMI audio or USB).
+
 ## 1. Prepare the Raspberry Pi
 
 In Raspberry Pi Imager, install the current 64-bit Raspberry Pi OS Trixie
-desktop image. Set the user name, host name, Wi-Fi and SSH access. Enable
-desktop auto-login so the Wayland session and kiosk UI are available after
-reboot. Connect the AI HAT+ 2, Logitech BRIO, microphone, speaker and display.
+desktop image. Set the user name, host name, Wi-Fi and SSH access. Connect the
+AI HAT+ 2, BRIO, microphone, speaker and display.
 
-From a terminal on the Pi, update the OS and reboot:
+**On the Pi**, update the OS:
 
 ```bash
 sudo apt update
 sudo apt full-upgrade -y
+```
+
+Turn on desktop auto-login. The assistant and its UI are user services that
+start with the desktop session, so without auto-login nothing starts after a
+reboot until somebody logs in:
+
+```bash
+sudo raspi-config nonint do_boot_behaviour B4   # Desktop, logged in automatically
 sudo reboot
 ```
 
@@ -25,14 +48,14 @@ After it comes back, install the system dependencies:
 ```bash
 sudo apt install -y \
   git curl python3-venv python3-pip python3-opencv \
-  pipewire-alsa libportaudio2 playerctl wlopm \
+  pipewire-alsa libportaudio2 playerctl wlopm chromium \
   dkms hailo-h10-all hailo-models
 sudo reboot
 ```
 
 AI HAT+ 2 uses the Hailo-10H runtime package `hailo-h10-all`. Do not install
 `hailo-all` on this board; the two metapackages conflict. `hailo-models`
-provides the compiled detection and pose models used by AIPI5. Raspberry Pi's
+provides the compiled pose model the motion games use. Raspberry Pi's
 [AI software guide](https://www.raspberrypi.com/documentation/computers/ai.html)
 has the current HAT-specific setup and verification steps.
 
@@ -47,8 +70,8 @@ or firmware issue before installing AIPI5.
 
 ## 2. Install the AIA runtime and voice assets
 
-AIPI5 uses AIA for its wake word, speech recognition and speech synthesis. Keep
-the checkout at `~/AI_Assit`; the service expects that path by default.
+**On the Pi.** AIPI5 uses AIA for its wake word, speech recognition and speech
+synthesis. Keep the checkout at `~/AI_Assit`; the service expects that path.
 
 ```bash
 git clone --branch v0.7.2 --depth 1 \
@@ -78,18 +101,33 @@ curl -fL "$PIPER_VOICES/zh/zh_CN/huayan/medium/zh_CN-huayan-medium.onnx.json" \
   -o models/zh_CN-huayan-medium.onnx.json
 ```
 
+Afterwards `~/AI_Assit/vendor/piper/piper` and the four voice files under
+`~/AI_Assit/models/` must exist; the service installer checks for them.
+
+Do not enable AIA's own `aia.service`. AIPI5 *is* AIA's voice loop with more on
+top, and the microphone has only one reader; the installer disables `aia` if it
+finds it enabled.
+
 The deployment script installs AIA's Python requirements into AIPI5's virtual
 environment. The AIA checkout provides code and model assets; AIPI5 runs from
 its own environment.
 
-## 3. Enable SSH key access
+## 3. Get the code and SSH access on the development computer
 
-From the development computer, add its SSH public key to the Pi account. For
-example, from Linux, macOS or Git Bash:
+**On the development computer**, clone AIPI5:
 
 ```bash
+git clone https://github.com/xiabo-lab/Desktop_Chatbot.git AIPI5
+cd AIPI5
+```
+
+Create an SSH key if you do not have one, and add it to the Pi account. From
+Linux, macOS or Git Bash:
+
+```bash
+ssh-keygen -t ed25519            # only if ~/.ssh/id_ed25519 does not exist
 ssh-copy-id -i ~/.ssh/id_ed25519.pub piuser@raspberrypi.local
-ssh piuser@raspberrypi.local
+ssh piuser@raspberrypi.local     # should log in without a password
 ```
 
 Replace `piuser@raspberrypi.local` with the account and host set in Imager.
@@ -99,9 +137,11 @@ runs each remote command. Keep the password out of the command line and chat.
 
 ## 4. Deploy AIPI5 from the development computer
 
-Run these commands from a Bash shell at the root of the AIPI5 checkout. First
-create the target virtual environment with system packages enabled. This lets
-the runtime import Debian's `cv2` and Hailo Python bindings:
+Run these commands from a Bash shell (Git Bash on Windows) at the root of the
+AIPI5 checkout. First create the target virtual environment **with system
+packages enabled**. This lets the runtime import Debian's `cv2` and Hailo
+Python bindings; the deploy script would otherwise create a plain one, and the
+camera and motion games would not work:
 
 ```bash
 ssh piuser@raspberrypi.local \
@@ -109,7 +149,7 @@ ssh piuser@raspberrypi.local \
 ```
 
 Then deploy the local checkout. The script sends the source to the Pi,
-installs AIA and AIPI5 Python requirements, runs its deployment checks, and
+installs AIA and AIPI5 Python requirements, runs the test suite on the Pi, and
 installs and starts the user services:
 
 ```bash
@@ -120,7 +160,7 @@ The default target is `fuwenxu@aipi5.local`. Set `AIPI5_HOST` for a different
 user or host. The Pi must have `~/AI_Assit` and its model assets from step 2.
 The service units expect the project at `~/AIPI5`.
 
-For Windows PowerShell with Bash available (for example, Git Bash):
+For Windows PowerShell with Git Bash installed:
 
 ```powershell
 $env:AIPI5_HOST = "piuser@raspberrypi.local"
@@ -138,43 +178,71 @@ The script does not copy API keys. It also preserves an existing
 any `config/aipi5.yaml.new` file after later deployments and merge desired
 settings deliberately.
 
-## 5. Configure the Claude API key
+## 5. Set this home's location and screen
 
-Without a key, local voice commands and Hailo person detection still run, but
-open-ended LLM answers and camera descriptions are unavailable. The main model
-defaults to Claude Sonnet 5. To configure the key without putting it in source
-control, SSH to the Pi and create a systemd user drop-in:
+**On the Pi**, edit `~/AIPI5/config/aipi5.yaml`. The repository defaults
+describe the original installation; at least change:
+
+- `location:` — city, `latitude`, `longitude`, `timezone` and `units`. The
+  weather, the clock and the night screensaver all use them.
+- `display:` — `width` and `height`, if the screen is not 1280x800.
+
+Restart afterwards with `systemctl --user restart aipi5 aipi5-ui`.
+
+## 6. Configure the Claude API key
+
+Without a key, local voice commands, the weather and the motion games still
+work, but open-ended answers and camera descriptions do not. The main
+model is Claude Sonnet 5 (`llm:` in `config/aipi5.yaml`).
+
+**On the Pi, as the normal user — not with `sudo`**, write the key into a
+systemd drop-in file. Writing the file directly is more reliable than
+`systemctl --user edit`, whose editor discards anything typed below its
+"Edits below this comment will be discarded" line:
 
 ```bash
-systemctl --user edit aipi5
+mkdir -p ~/.config/systemd/user/aipi5.service.d
+nano ~/.config/systemd/user/aipi5.service.d/10-anthropic-key.conf
 ```
 
-Enter:
+The file holds exactly these two lines; the key starts with `sk-ant-`:
 
 ```ini
 [Service]
-Environment=ANTHROPIC_API_KEY=your-key-here
+Environment=ANTHROPIC_API_KEY=sk-ant-your-key-here
 ```
 
-Save, then restart the assistant:
+Then protect it and restart:
 
 ```bash
+chmod 600 ~/.config/systemd/user/aipi5.service.d/10-anthropic-key.conf
 systemctl --user daemon-reload
 systemctl --user restart aipi5
 ```
 
+Confirm it took effect (step 8 shows the full check):
+
+```bash
+journalctl --user-unit=aipi5.service -b --no-pager | grep -E 'ok +Claude|Claude unavailable'
+```
+
+`ok   Claude   answered in … ms` means it works. `Claude unavailable: no
+ANTHROPIC_API_KEY` means the service did not see the file: check its path and
+name, that it starts with `[Service]`, and that you ran `daemon-reload`.
+
 Do not commit the key or place it in a shared deployment archive. To use
 OpenAI for the main conversation instead, set `llm.provider: openai` and
-`llm.model` in `config/aipi5.yaml`, then provide `OPENAI_API_KEY` through the
-same systemd drop-in.
+`llm.model` in `config/aipi5.yaml`, and put `OPENAI_API_KEY` in the same kind
+of drop-in. The optional browser agent (`scripts/install-agent.sh`) still uses
+OpenAI and needs `OPENAI_API_KEY` either way.
 
-## 6. Enable video calls (optional)
+## 7. Enable video calls (optional)
 
 Video calls are off by default. The Pi and phone must both join the same
 Tailscale tailnet. MagicDNS and HTTPS certificates must be enabled in the
 tailnet's DNS settings.
 
-On the Pi:
+**On the Pi** (`--apply` installs Tailscale if it is missing):
 
 ```bash
 cd ~/AIPI5
@@ -208,36 +276,56 @@ cd ~/AIPI5
 systemctl --user restart aipi5
 ```
 
+Run `./scripts/setup-tailscale.sh` again without `--apply`; it lists anything
+still left to do.
+
 Serve makes the Pi's camera and microphone reachable to devices on the tailnet.
 Do not configure router port forwarding for the call service. Treat the pairing
 URL as a private camera-and-microphone credential. Add the page to the iPhone
 Home Screen if you want the installed app experience and phone notifications
 for Pi-initiated calls.
 
-## 7. Verify the installation
+## 8. Verify the installation
 
-On the Pi, check service state and the startup log:
+**On the Pi**, check service state and the startup checks:
 
 ```bash
 systemctl --user is-active aipi5 aipi5-ui
-systemctl --user status aipi5 --no-pager
-journalctl --user -u aipi5 -b --no-pager | \
-  grep -Ei 'camera ready|Hailo person detection ready|person detection started|call server listening|AIPI5 ready'
+journalctl --user-unit=aipi5.service -b --no-pager | \
+  grep -E 'preflight|camera ready|call server listening|AIPI5 ready'
 ```
 
-Expected startup messages include the BRIO being ready, Hailo person detection
-starting on the `hailo` backend, and `AIPI5 ready`. Check the live system
-summary at `http://127.0.0.1:8092/api/system` from the Pi, or forward the port
-over SSH from the development computer:
+Use `journalctl --user-unit=aipi5.service`; over SSH the shorter
+`journalctl --user -u aipi5` reports "No journal files were found" even when
+the log is there.
+
+Expect `AIPI5 ready`, and `ok` beside the microphone, speech recognition,
+speaker, network, Claude, camera and display. With the default settings:
+
+- **The camera is on demand.** It opens once at boot for this check
+  (`camera ready: Logitech BRIO …`) and closes 10 seconds later. It opens again
+  only for a photo or "what do you see", the camera preview, a motion game,
+  hand control or a call, so its light is normally off.
+- **Person detection is off** (`person detection  off — the camera is on
+  demand`). The idle screen appears 5 minutes after the last touch, wake word
+  or call; touching the screen or saying the wake word brings the UI back. Set
+  `camera.on_demand: false` to bring presence detection back, with the camera
+  open whenever somebody is in view.
+
+Check the live system summary at `http://127.0.0.1:8092/api/system` from the
+Pi, or forward the port from the development computer:
 
 ```bash
 ssh -N -L 8092:127.0.0.1:8092 piuser@raspberrypi.local
 ```
 
-Open `http://127.0.0.1:8092/api/system` on the development computer. Confirm
-the camera reports the Logitech BRIO, presence reports `backend: hailo` and
-`running: true`, and `checks` reports the expected hardware as available.
-The camera can sleep when nobody is detected; that is normal idle behavior.
+Open `http://127.0.0.1:8092/api/system` on the development computer. The
+camera should name the Logitech BRIO (`asleep` between uses is normal),
+`credentials` should report a key present, and `checks` should list the
+expected hardware as available.
+
+Finally, say the wake word "小艾同学" and ask a question, then tap the camera
+button and ask what it sees.
 
 For hardware diagnostics, run this on the Pi's desktop session:
 
@@ -246,7 +334,7 @@ cd ~/AIPI5
 ./scripts/check_hardware.sh
 ```
 
-## 8. Deploy later code updates
+## 9. Deploy later code updates
 
 From the development computer, use the same deploy command:
 
@@ -254,6 +342,17 @@ From the development computer, use the same deploy command:
 AIPI5_HOST=piuser@raspberrypi.local ./scripts/deploy.sh
 ```
 
-It preserves the Pi's configuration, virtual environment, models and user
-data. Use `./scripts/deploy.sh --code-only` only when dependencies and service
-units are already installed and no Python package changes are needed.
+It preserves the Pi's configuration, virtual environment, models, user data
+and the key drop-in. Use `./scripts/deploy.sh --code-only` only when
+dependencies and service units are already installed and no Python package
+changes are needed.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Service `active`, but the wake word never fires | No microphone named `USB Microphone` or `USB PnP Sound Device` (step 0). The log says `no input device matching`. |
+| `Claude unavailable` in the startup checks | The key drop-in is missing or unread (step 6). |
+| Camera and motion games unavailable; log mentions `cv2` or `hailo` | The venv was created without `--system-site-packages` (step 4). The installer prints the one-line fix. |
+| Nothing starts after a reboot until somebody logs in | Desktop auto-login is off (step 1). |
+| `hailortcli` does not find `HAILO10H` | HAT seating, firmware or `hailo-all` installed instead of `hailo-h10-all` (step 1). |
