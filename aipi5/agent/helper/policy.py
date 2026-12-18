@@ -345,7 +345,9 @@ def resolve_source(raw):
         return None
     real = Path(os.path.realpath(path))
     # Secrets are not source, whatever they are called or where they sit.
-    if real.name in ("openai API.txt", "openai_api_key.txt", ".openai_key"):
+    if real.name in ("openai API.txt", "openai_api_key.txt", ".openai_key",
+                     "anthropic API.txt", "anthropic_api_key.txt",
+                     ".anthropic_key"):
         return None
     for directory, globs in READABLE_TREES:
         root = Path(os.path.realpath(directory))

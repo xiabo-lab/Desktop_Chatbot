@@ -10,7 +10,7 @@ file says what breaks if each one is changed and the numbers came off this
 hardware. AIPI5 does not restate any of them and does not override them.
 
 **This one** owns everything AIPI5 adds: a 1280x800 display, a location, an
-OpenAI model, a camera, a person detector, a screensaver timeout. It is YAML
+LLM provider, a camera, a person detector, a screensaver timeout. It is YAML
 rather than Python because these are settings a person changes on a device,
 often over ssh, and editing a dataclass to change a screensaver timeout is a
 worse experience than editing a line of YAML.
@@ -21,8 +21,8 @@ window (this project makes the same 24-hour promise but from its own setting)
 and AIA's own web UI, which is switched off because AIPI5 serves its own and
 two servers reading the same conversation is one more than anybody needs.
 
-API credentials are never here. `OPENAI_API_KEY` comes from the environment,
-which is what the systemd unit and `.env` supply — see `credentials()`.
+API credentials are never here. Provider keys come from the environment or a
+protected key file — see `credentials()`.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class ConfigError(ValueError):
     """The configuration file is wrong in a way that cannot be defaulted past.
 
     Raised at startup, where there is somebody watching, rather than left to
-    surface as a tool that quietly never works. A missing OpenAI key is *not*
+    surface as a tool that quietly never works. A missing provider key is *not*
     one of these — that is a degraded mode, and `preflight` reports it.
     """
 
@@ -89,6 +89,30 @@ class LocationConfig:
     @property
     def degree_symbol(self) -> str:
         return "F" if self.temperature_unit == "fahrenheit" else "C"
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    """Provider-neutral settings for the voice assistant's main model."""
+
+    provider: str = "anthropic"
+    model: str = "claude-sonnet-5"
+    vision_model: str = ""
+    timeout_s: float = 20.0
+    vision_timeout_s: float = 30.0
+    max_retries: int = 1
+    context_turns: int = 8
+    context_idle_s: float = 600.0
+    max_output_tokens: int = 400
+    web_search: bool = False
+
+    @property
+    def vision(self) -> str:
+        return self.vision_model or self.model
+
+    @property
+    def name(self) -> str:
+        return "Claude" if self.provider == "anthropic" else "OpenAI"
 
 
 @dataclass(frozen=True)
@@ -642,6 +666,7 @@ class AudioConfig:
 class Settings:
     display: DisplayConfig = field(default_factory=DisplayConfig)
     location: LocationConfig = field(default_factory=LocationConfig)
+    llm: LLMConfig = field(default_factory=LLMConfig)
     openai: OpenAIConfig = field(default_factory=OpenAIConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
     news: NewsConfig = field(default_factory=NewsConfig)
@@ -842,6 +867,7 @@ def load(path: Path | str | None = None) -> Settings:
 def _from_mapping(raw: dict, source: Path | None) -> Settings:
     display = _require_mapping(raw.get("display"), "display")
     location = _require_mapping(raw.get("location"), "location")
+    llm = _require_mapping(raw.get("llm"), "llm")
     openai = _require_mapping(raw.get("openai"), "openai")
     weather = _require_mapping(raw.get("weather"), "weather")
     news = _require_mapping(raw.get("news"), "news")
@@ -864,6 +890,10 @@ def _from_mapping(raw: dict, source: Path | None) -> Settings:
     if isinstance(feeds, str):
         feeds = [feeds]
 
+    llm_provider = str(llm.get("provider", "anthropic")).strip().lower()
+    if llm_provider not in {"anthropic", "openai"}:
+        raise ConfigError("llm.provider must be 'anthropic' or 'openai'")
+    llm_defaults = OpenAIConfig()
     settings = Settings(
         display=DisplayConfig(
             width=int(display.get("width", 1280)),
@@ -879,6 +909,40 @@ def _from_mapping(raw: dict, source: Path | None) -> Settings:
             longitude=float(location.get("longitude", -121.8163)),
             timezone=str(location.get("timezone", "America/Los_Angeles")),
             units=str(location.get("units", "fahrenheit")),
+        ),
+        llm=LLMConfig(
+            provider=llm_provider,
+            model=str(llm.get(
+                "model",
+                "claude-sonnet-5" if llm_provider == "anthropic"
+                else openai.get("model", llm_defaults.model))),
+            vision_model=str(llm.get(
+                "vision_model", openai.get("vision_model", "")
+                if llm_provider == "openai" else "") or ""),
+            timeout_s=_positive(llm.get(
+                "timeout_s", openai.get("timeout_s", 20.0)
+                if llm_provider == "openai" else 20.0), 20.0,
+                                "llm.timeout_s"),
+            vision_timeout_s=_positive(llm.get(
+                "vision_timeout_s", openai.get("vision_timeout_s", 30.0)
+                if llm_provider == "openai" else 30.0), 30.0,
+                                       "llm.vision_timeout_s"),
+            max_retries=max(0, int(llm.get(
+                "max_retries", openai.get("max_retries", 1)
+                if llm_provider == "openai" else 1))),
+            context_turns=max(0, int(llm.get(
+                "context_turns", openai.get("context_turns", 8)
+                if llm_provider == "openai" else 8))),
+            context_idle_s=_positive(llm.get(
+                "context_idle_s", openai.get("context_idle_s", 600.0)
+                if llm_provider == "openai" else 600.0), 600.0,
+                                     "llm.context_idle_s"),
+            max_output_tokens=max(1, int(llm.get(
+                "max_output_tokens", openai.get("max_output_tokens", 400)
+                if llm_provider == "openai" else 400))),
+            web_search=bool(llm.get(
+                "web_search", openai.get("web_search", False)
+                if llm_provider == "openai" else False)),
         ),
         openai=OpenAIConfig(
             model=str(openai.get("model", "gpt-5.6-luna")),
@@ -1184,12 +1248,11 @@ _DEFAULT_FEEDS = (
 )
 
 
-# Where a key file may live, if there is no `OPENAI_API_KEY` in the
-# environment. Searched in this order; the first that exists and holds
-# something wins.
+# Provider-specific key files are considered only after the matching
+# environment variable. Values are never read from YAML.
 #
-# `openai API.txt` is here because that is what this deployment actually has —
-# the key arrived as a file in the project directory. Naming it explicitly is
+# These names are explicit because a wildcard over `*.txt` would eventually
+# read somebody's notes and try to authenticate with them. Naming them is
 # better than the alternatives: a wildcard over `*.txt` would eventually read
 # somebody's notes and try to authenticate with them, and pretending the file
 # is not there would mean an assistant that cannot talk on a device where the
@@ -1198,11 +1261,17 @@ _DEFAULT_FEEDS = (
 # Every one of these is in `.gitignore`. That is what keeps the specification's
 # "never commit API credentials" true while still reading one from a file, and
 # it is the part to check if this list is ever extended.
-KEY_FILES = (
+OPENAI_KEY_FILES = (
     "openai API.txt",
     "openai_api_key.txt",
     ".openai_key",
 )
+ANTHROPIC_KEY_FILES = (
+    "anthropic API.txt",
+    "anthropic_api_key.txt",
+    ".anthropic_key",
+)
+KEY_FILES = OPENAI_KEY_FILES + ANTHROPIC_KEY_FILES
 
 # What an OpenAI key looks like. Checked so that a file holding a shell export
 # line, a JSON blob or somebody's note to themselves is rejected here — where
@@ -1211,7 +1280,7 @@ KEY_FILES = (
 _KEY_PREFIXES = ("sk-",)
 
 
-def _key_from_file() -> tuple[str, Path | None]:
+def _key_from_file(provider: str = "openai") -> tuple[str, Path | None]:
     """A key read off disk, and which file it came from.
 
     Reads the first non-empty line and strips it, so a file with a trailing
@@ -1219,15 +1288,24 @@ def _key_from_file() -> tuple[str, Path | None]:
     comment line above the key.
     """
     # An explicitly named file is the only one considered. Falling through to
-    # the defaults after it would mean a deployment that pointed
-    # OPENAI_API_KEY_FILE at the wrong path came up working anyway, on a key
+    # the defaults after it would mean a deployment that pointed a key-file
+    # environment variable at the wrong path came up working anyway, on a key
     # from a file nobody had mentioned — which is exactly the sort of thing
     # that is discovered when the *other* key is rotated.
-    explicit = os.environ.get("OPENAI_API_KEY_FILE", "").strip()
+    if provider == "anthropic":
+        file_env = "ANTHROPIC_API_KEY_FILE"
+        names = ANTHROPIC_KEY_FILES
+        prefixes = ("sk-ant-",)
+    else:
+        file_env = "OPENAI_API_KEY_FILE"
+        names = OPENAI_KEY_FILES
+        prefixes = _KEY_PREFIXES
+
+    explicit = os.environ.get(file_env, "").strip()
     if explicit:
         candidates = [Path(explicit).expanduser()]
     else:
-        candidates = [ROOT / name for name in KEY_FILES]
+        candidates = [ROOT / name for name in names]
 
     for path in candidates:
         try:
@@ -1237,9 +1315,11 @@ def _key_from_file() -> tuple[str, Path | None]:
                 candidate = line.strip()
                 if not candidate or candidate.startswith("#"):
                     continue
-                if not candidate.startswith(_KEY_PREFIXES):
-                    log.warning("%s does not look like an OpenAI key (it should "
-                                "start with 'sk-'); ignoring it", path.name)
+                if not candidate.startswith(prefixes):
+                    prefix_hint = "sk-ant-" if provider == "anthropic" else "sk-"
+                    log.warning("%s does not look like a %s API key (it should "
+                                "start with '%s'); ignoring it", path.name,
+                                provider, prefix_hint)
                     break
                 return candidate, path
         except OSError as exc:
@@ -1247,8 +1327,8 @@ def _key_from_file() -> tuple[str, Path | None]:
     return "", None
 
 
-def credentials() -> str:
-    """The OpenAI API key. Never from the YAML, never logged.
+def credentials(provider: str = "openai") -> str:
+    """Return a provider key from its environment variable or key file.
 
     The environment first — that is what the systemd unit supplies and it is
     the form that leaves no copy on disk — then a key file beside the project.
@@ -1264,13 +1344,15 @@ def credentials() -> str:
     command, the weather, the clock and the screensaver still work, and
     `preflight` says plainly in the journal that conversation does not.
     """
-    from_env = os.environ.get("OPENAI_API_KEY", "").strip()
+    env_name = ("ANTHROPIC_API_KEY" if provider == "anthropic"
+                else "OPENAI_API_KEY")
+    from_env = os.environ.get(env_name, "").strip()
     if from_env:
         return from_env
-    return _key_from_file()[0]
+    return _key_from_file(provider)[0]
 
 
-def describe_credentials() -> dict:
+def describe_credentials(provider: str = "openai") -> dict:
     """Whether there is a key and where it came from — never what it is.
 
     The settings page and the startup log both want to say something about the
@@ -1278,10 +1360,12 @@ def describe_credentials() -> dict:
     characters, which is the amount every provider's own dashboard shows: it is
     enough to tell two keys apart when swapping them and not enough to use.
     """
-    from_env = os.environ.get("OPENAI_API_KEY", "").strip()
+    env_name = ("ANTHROPIC_API_KEY" if provider == "anthropic"
+                else "OPENAI_API_KEY")
+    from_env = os.environ.get(env_name, "").strip()
     if from_env:
-        return {"present": True, "source": "OPENAI_API_KEY", "suffix": from_env[-4:]}
-    key, path = _key_from_file()
+        return {"present": True, "source": env_name, "suffix": from_env[-4:]}
+    key, path = _key_from_file(provider)
     if key:
         return {"present": True, "source": path.name if path else "file",
                 "suffix": key[-4:]}

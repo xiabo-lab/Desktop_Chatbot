@@ -14,7 +14,7 @@ see.
 
 **Everything else is degraded.** No speaker: it hears and acts, silently, and
 AIA's own `probe_output` already makes that case loudly. No network: Kodama
-commands and the clock work. No OpenAI key or an unknown model: every
+commands and the clock work. No model API key or an unknown model: every
 deterministic command works and conversation says why it cannot. No camera: it
 cannot see, and the screensaver never engages. No Kodama-Lite: everything but
 the music. No AI HAT+: person detection is off or on a core.
@@ -69,8 +69,8 @@ class Report:
         """Short phrases for the top of the screen.
 
         The name and nothing else where the detail is long: this goes across
-        a 1280 px header beside the weather, and "OpenAI: the API does not
-        recognise the model 'gpt-5.6-luna' — check openai.model in
+        a 1280 px header beside the weather, and "Claude: the API does not
+        recognise the configured model — check llm.model in
         config/aipi5.yaml" belongs in the journal, not there.
         """
         return [f"{c.name} unavailable" for c in self.checks
@@ -99,7 +99,8 @@ class Report:
 # a link that is up while DNS is not is what a 5G hotspot does, and it looks
 # identical to being online from across the room.
 PROBE_ADDRESS = ("1.1.1.1", 53)
-PROBE_NAME = "api.openai.com"
+PROVIDER_HOSTS = {"openai": "api.openai.com",
+                  "anthropic": "api.anthropic.com"}
 
 # Generous, and deliberately more generous than the 1.0 s AIA's `network`
 # command uses. That one answers a spoken question and is inside a 2.5 s turn
@@ -109,7 +110,7 @@ PROBE_NAME = "api.openai.com"
 # 2.0 s was measured to be too tight on the real device. Idle, this connect
 # takes 544-783 ms; under boot load it overran and the assistant reported
 # "network unavailable" across the top of the screen in the same breath as
-# "OpenAI answered in 2293 ms" — a false banner, which is worse than no banner
+# "the model answered in 2293 ms" — a false banner, which is worse than no banner
 # because it sends somebody to debug a working network.
 PROBE_TIMEOUT_S = 6.0
 
@@ -176,14 +177,17 @@ def run(settings, *, mic=None, stt=None, speaker: Outcome = (False, ""),
                                   "synthesised and never heard"))
 
     has_route = _reachable(PROBE_ADDRESS, PROBE_TIMEOUT_S)
-    has_names = _resolves(PROBE_NAME)
+    provider_name = settings.llm.name
+    provider_host = PROVIDER_HOSTS.get(settings.llm.provider,
+                                       "api.anthropic.com")
+    has_names = _resolves(provider_host)
     report.add("network", has_route and has_names,
                "online" if has_route and has_names
                else ("connected, but name lookups are failing" if has_route
                      else "offline — weather, news and conversation need it"))
 
     llm_ok, llm_detail = llm
-    report.add("OpenAI", llm_ok,
+    report.add(provider_name, llm_ok,
                llm_detail or ("ready" if llm_ok else "conversation is unavailable"))
 
     if not settings.camera.enabled:

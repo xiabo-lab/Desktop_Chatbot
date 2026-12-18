@@ -2,8 +2,10 @@
 #
 # Push this checkout to the Pi and install it. Run from a development machine.
 #
-#     ./scripts/deploy.sh                    # copy, install deps, install units
+#     ./scripts/deploy.sh                    # copy, install deps, run tests, install units
 #     ./scripts/deploy.sh --code-only        # copy and restart; no pip, no units
+#     ./scripts/deploy.sh --password-auth    # allow interactive SSH password prompts
+#     ./scripts/deploy.sh --skip-tests       # deploy without running the test suite
 #     ./scripts/deploy.sh --dry-run          # say what would happen
 #
 # Target: $AIPI5_HOST, default fuwenxu@aipi5.local.
@@ -25,10 +27,14 @@ REMOTE="${AIPI5_REMOTE:-AIPI5}"
 
 CODE_ONLY=0
 DRY=0
+SKIP_TESTS=0
+SSH_BATCH=yes
 for arg in "$@"; do
   case "$arg" in
     --code-only) CODE_ONLY=1 ;;
     --dry-run)   DRY=1 ;;
+    --skip-tests) SKIP_TESTS=1 ;;
+    --password-auth) SSH_BATCH=no ;;
     *) echo "unknown option $arg" >&2; exit 2 ;;
   esac
 done
@@ -74,9 +80,10 @@ log "Target: $HOST:~/$REMOTE"
 # the code copied and the service not restarted leaves the Pi running the old
 # code from a directory holding the new — which looks exactly like a change
 # that had no effect.
-if ! ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" 'true' 2>/dev/null; then
-  warn "cannot reach $HOST without a password."
-  warn "Install a key first:  ssh-copy-id -i ~/.ssh/aipi5_ed25519.pub $HOST"
+if ! ssh -o "BatchMode=$SSH_BATCH" -o ConnectTimeout=8 "$HOST" 'true' 2>/dev/null; then
+  warn "cannot reach $HOST using the selected SSH authentication mode."
+  warn "Use --password-auth for interactive password login, or install a key:"
+  warn "ssh-copy-id -i ~/.ssh/aipi5_ed25519.pub $HOST"
   exit 1
 fi
 
@@ -96,7 +103,7 @@ REMOTE_CHECK
 
 # Ask before copying, not after: the answer decides what the tar may contain.
 KEEP_CONFIG=0
-if ssh -o BatchMode=yes "$HOST" "test -f ~/$REMOTE/$PROTECTED" 2>/dev/null; then
+if ssh -o "BatchMode=$SSH_BATCH" "$HOST" "test -f ~/$REMOTE/$PROTECTED" 2>/dev/null; then
   KEEP_CONFIG=1
 fi
 
@@ -175,14 +182,18 @@ cd ~/$REMOTE
 .venv/bin/pip install --quiet -r ~/AI_Assit/requirements.txt
 .venv/bin/pip install --quiet -r requirements.txt
 echo "  installed"
-.venv/bin/python -c "import yaml, openai, requests; print('  imports ok')"
+.venv/bin/python -c "import yaml, openai, anthropic, requests; print('  imports ok')"
 REMOTE_DEPS
 
-log "Tests, on the Pi"
-# The same 119 that pass on the development machine. Running them here catches
-# the thing a laptop cannot: a Python version difference, a package that
-# resolved to a different wheel on aarch64.
-run ssh "$HOST" "cd ~/$REMOTE && PYTHONIOENCODING=utf-8 .venv/bin/python -m unittest discover -s tests -t . 2>&1 | tail -4"
+if (( SKIP_TESTS )); then
+  log "Skipping tests (--skip-tests)"
+else
+  log "Tests, on the Pi"
+  # The same 119 that pass on the development machine. Running them here catches
+  # the thing a laptop cannot: a Python version difference, a package that
+  # resolved to a different wheel on aarch64.
+  run ssh "$HOST" "cd ~/$REMOTE && PYTHONIOENCODING=utf-8 .venv/bin/python -m unittest discover -s tests -t . 2>&1 | tail -4"
+fi
 
 log "Installing the services"
 run ssh "$HOST" "cd ~/$REMOTE && chmod +x scripts/*.sh && ./scripts/install-service.sh"
@@ -196,15 +207,10 @@ cat <<NOTE
 
       ssh $HOST 'journalctl --user -u aipi5 -f'
 
-  The key is not deployed by this script. Put it on the Pi once:
-
-      scp 'openai API.txt' $HOST:~/$REMOTE/
-      ssh $HOST 'chmod 600 ~/$REMOTE/"openai API.txt"'
-
-  or better, keep it out of the project directory entirely:
+  The API key is not deployed by this script. Keep it out of the project directory:
 
       ssh $HOST 'mkdir -p ~/.config/aipi5 && systemctl --user edit aipi5'
       # [Service]
-      # Environment=OPENAI_API_KEY=sk-...
+      # Environment=ANTHROPIC_API_KEY=sk-ant-...
 
 NOTE

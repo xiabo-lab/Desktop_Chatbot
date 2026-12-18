@@ -13,7 +13,8 @@
 # The configuration file. The one dependency that is purely this project's.
 PyYAML
 
-# The conversational model.
+# Provider SDKs for the main conversational model. Only the configured
+# provider is imported at runtime.
 #
 # **Not `>=1.0`**, which is what this said and which an early 1.x install
 # satisfies. The conversation moved to `/v1/responses` and reaches it as
@@ -23,11 +24,11 @@ PyYAML
 # this. The floor is the version the Responses interface actually arrived in;
 # the ceiling is the next major, because that is where it could leave again.
 #
-# 2.53.0 is what is installed on the Pi and what the suite and the live probe
-# were verified against on 2026-09-02. `OpenAIClient` checks at startup too —
-# see `_needs_responses` — because a requirements file is a statement about a
-# fresh install and this device has an environment older than the file.
+# `OpenAIClient` checks for the Responses API at startup too — see
+# `_needs_responses` — because an old environment can satisfy a broad 1.x pin
+# yet fail on the first question.
 openai>=1.66,<3
+anthropic>=2,<3
 
 # Requests is already pulled in by AIA, and is named here because this project
 # uses it directly for the weather and the news feeds. Listing a transitive

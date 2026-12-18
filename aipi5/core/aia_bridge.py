@@ -126,9 +126,9 @@ def version() -> str:
     """
     install()
     try:
-        from aia._version import __version__  # type: ignore[import-not-found]
+        from aia._version import version
 
-        return str(__version__)
+        return str(version())
     except Exception:  # noqa: BLE001
         return "unknown"
 

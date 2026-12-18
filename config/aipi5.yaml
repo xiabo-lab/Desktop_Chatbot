@@ -37,6 +37,21 @@ location:
   timezone: America/Los_Angeles
   units: fahrenheit          # fahrenheit | celsius
 
+# The main conversational model. The key is supplied through ANTHROPIC_API_KEY
+# or a protected key file, never this YAML. Use `provider: openai` to select the
+# OpenAI client instead.
+llm:
+  provider: anthropic       # anthropic | openai
+  model: claude-sonnet-5
+  vision_model: ""           # empty means use the conversation model
+  timeout_s: 20.0
+  vision_timeout_s: 30.0
+  max_retries: 1
+  context_turns: 8
+  context_idle_s: 600
+  max_output_tokens: 400
+  web_search: false
+
 openai:
   # GPT-5.6 ships in three tiers and this device wants the cheapest one, for
   # reasons that are about latency as much as money. Priced per million tokens,

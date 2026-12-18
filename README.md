@@ -174,7 +174,7 @@ point at.
 
 What is new is the fork AIA left for later. In AIA, an utterance the router
 declines is repeated back — "You said: …" — and its README says plainly that
-the LLM is not built. Here that branch goes to OpenAI with tools.
+the LLM is not built. Here that branch goes to the configured model with tools.
 
 ```
 Microphone → Wake word (小艾同学, AIA's Vosk matcher)
@@ -186,7 +186,7 @@ Microphone → Wake word (小艾同学, AIA's Vosk matcher)
          ┌─── Intent router ───┐
          │                     │
    fast path (~9 ms)      slow path — NEW
-   phrase match against   OpenAI + tools
+   phrase match against   Claude/OpenAI + tools
    plugin manifests            │
          │              ┌──────┴───────┬────────┬─────────┐
          │            weather        news    camera    Kodama
@@ -256,38 +256,19 @@ place. **Nobody has to read a command list.** That was the point of the work.
 The news **page** was removed: it duplicated on a screen what the assistant
 says better out loud, and the button with it. Ask for the news instead.
 
-## Two things worth knowing before you deploy
+## Conversation model
 
-**The model is `gpt-5.6-luna`, not the `GPT-5.6-Terra` the specification
-names.** GPT-5.6 ships in three tiers and the specification picked the middle
-one; this deployment runs the cheapest, because of what this assistant's turn
-actually looks like. Per million tokens, input/output:
+The main voice assistant uses the provider in `llm.provider`; the default is
+Anthropic Claude Sonnet 5. Set `ANTHROPIC_API_KEY` for Claude or
+`OPENAI_API_KEY` if `llm.provider` is `openai`. The `llm.model` setting selects
+the model, and `llm.vision_model` can select a separate model for on-demand
+camera descriptions. Unmatched questions and tool use go to the configured
+model; deterministic commands still run locally without an API request.
 
-| tier | id | price | ~cost here |
-|---|---|---|---|
-| Sol | `gpt-5.6-sol` | $5.00 / $30.00 | ~$16/mo |
-| Terra | `gpt-5.6-terra` | $2.00 / $12.00 | ~$6.50/mo |
-| **Luna** | **`gpt-5.6-luna`** | **$0.20 / $1.20** | **~$0.65/mo** |
-
-At roughly thirty turns a day. A turn here is a ~1,250-token cached prefix (the
-system prompt and the tool schemas), a one-sentence question, five tools with
-enum-constrained arguments, and a reply capped at about sixty words because
-everything said is read aloud. Luna supports vision and tool calling, which are
-the only capabilities beyond plain text this project needs.
-
-Latency is the better argument. The model is on the *slow* path by design —
-every known command is matched in ~9 ms and never reaches it — so the API round
-trip is the whole of what a person waits for when they ask an open question, and
-Luna is the tier tuned for that.
-
-Move to `gpt-5.6-terra` if answers come back thin, particularly for bedtime
-stories, which are the one thing here judged on prose rather than on being
-correct and short. One line of YAML, about six dollars a month.
-
-Whatever the name, a model the API rejects is a degraded mode and not a boot
-failure — the client sends one real completion at startup and reports the
-outcome by name, while every Kodama command, the weather, the clock, the camera
-and the screensaver keep working.
+An unavailable key or model leaves the device in degraded mode: local voice
+commands, weather, camera presence detection and the screensaver keep working.
+The separate delegated maintenance agent still uses its OpenAI configuration
+under `openai:`.
 
 **AIA and AIPI5 cannot both run.** The microphone allows exactly one reader.
 `systemd/aipi5.service` declares `Conflicts=aia.service` and the installer
@@ -296,18 +277,16 @@ than a second assistant.
 
 ## Installing
 
+For a clean Raspberry Pi 5 setup, including AI HAT+ 2 and optional Tailscale
+calls, follow the [new Raspberry Pi deployment runbook](docs/raspberry-pi-deployment.md).
+
 On the Pi, with an AIA checkout already working at `~/AI_Assit`:
 
 ```bash
-# System libraries. Every one of these fails silently or confusingly if it is
-# missing, which is why they are first — all four were found the hard way
-# during the first real deploy.
-sudo apt install pipewire-alsa    `# without it every reply is synthesised and never heard` \
-                 libportaudio2    `# sounddevice is a binding, not the library` \
-                 playerctl        `# MPRIS transport control` \
-                 wlopm            `# recover a display left off by an older release` \
-                 python3-opencv    `# the camera, over V4L2` \
-                 hailo-all
+# System libraries and the AI HAT+ 2 / Hailo-10H runtime.
+sudo apt install -y \
+  pipewire-alsa libportaudio2 playerctl wlopm python3-opencv \
+  dkms hailo-h10-all hailo-models
 
 git clone <this repo> ~/AIPI5 && cd ~/AIPI5
 python3 -m venv .venv
@@ -319,7 +298,7 @@ python3 -m venv .venv
 sed -i 's/^include-system-site-packages = false/include-system-site-packages = true/' .venv/pyvenv.cfg
 
 .venv/bin/pip install -r ~/AI_Assit/requirements.txt   # the voice path
-.venv/bin/pip install -r requirements.txt              # PyYAML, openai, segno, web push
+.venv/bin/pip install -r requirements.txt              # PyYAML, Anthropic/OpenAI SDKs, segno, web push
 
 ./scripts/get_person_model.sh    # finds the HEF matching the fitted accelerator
 ./scripts/check_hardware.sh      # verify before installing — read all of it
@@ -340,9 +319,24 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 curl -fL https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_aarch64.tar.gz | tar -xz -C vendor
 ```
 
-The OpenAI key is read from `OPENAI_API_KEY` first and from a key file beside
-the project second. Both are in `.gitignore`, and a test asserts that every
-filename the loader can read is — see `test_every_key_filename_is_gitignored`.
+The main assistant uses the configured provider in `llm.provider` (Claude by
+default) and reads `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` from the environment.
+Provider-specific key files beside the project are also supported and ignored
+by Git. Keep keys out of YAML and source control; use a systemd user drop-in:
+
+```bash
+systemctl --user edit aipi5
+```
+
+```ini
+[Service]
+Environment=ANTHROPIC_API_KEY=your-key-here
+```
+
+After saving, run `systemctl --user daemon-reload` and
+`systemctl --user restart aipi5`. The `openai:` settings still configure the
+separate delegated maintenance agent; the main conversation provider and model
+are under `llm:`.
 
 `install-service.sh` also puts an **AI Assistant** launcher on the desktop and
 in the applications menu. It starts the *service* rather than the browser —
@@ -1027,7 +1021,7 @@ aipi5/
   core/       aia_bridge (finds AIA), config (YAML), presence, preflight,
               volume (one level across every application),
               shutdown (the countdown that can be cancelled)
-  llm/        the OpenAI client, bounded conversation, tool schemas, prompts
+  llm/        Claude/OpenAI clients, bounded conversation, tool schemas, prompts
   tools/      weather, news, clock, bedtime stories, advice (the weather rules)
   vision/     camera (one V4L2 handle, shared), description, person detection
   motion/     the pose stream: one accelerator, seventeen joints, no opinion

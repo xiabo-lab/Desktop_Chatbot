@@ -158,7 +158,7 @@ MAX_ASK = 4000
 #: How many model requests this server will start in a minute, across every
 #: caller. Not a security control — `_same_origin` is what keeps a web page
 #: out — but the backstop for the case that one gets past it or a script on
-#: this device runs away: every one of these costs money at OpenAI and holds
+#: this device runs away: every one of these costs money at the model provider and holds
 #: the turn lock, so a loop is a bill and a device that will not answer anybody
 #: standing in front of it. Twenty a minute is far more than a person can say
 #: and far less than a loop can send.
@@ -264,7 +264,7 @@ class _Handler(BaseHTTPRequestHandler):
         remember about the same-origin policy. It can still send the request,
         and every route here is a side effect: `/api/shutdown` powers the
         machine off, `/api/files/delete` removes a file, `/api/assistant/ask`
-        spends money at OpenAI. None of them needs its reply to do harm.
+        spends money at the model provider. None of them needs its reply to do harm.
 
         Three checks, cheap and in order of how much they can be trusted:
 
@@ -1846,7 +1846,7 @@ class WebUI:
 
         A backstop, not a boundary: `_same_origin` is what keeps a web page
         out. This is for the case that something gets past it, or a script on
-        this device runs away — each of these costs money at OpenAI and takes
+        this device runs away — each of these costs money at the model provider and takes
         the coordinator's turn lock, so a loop is both a bill and a device that
         will not answer the person standing in front of it.
 

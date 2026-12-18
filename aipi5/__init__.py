@@ -14,6 +14,5 @@ is reused rather than copied.
 
 __all__ = ["__version__"]
 
-# Deployment stamps a version in the way AIA does — from the tag it was
-# deployed from. Until there is one, this is what the settings page shows.
-__version__ = "0.6.0"
+# Keep the displayed AIPI5 release aligned with the AIA release it is built on.
+__version__ = "0.7.2"

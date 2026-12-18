@@ -9,14 +9,14 @@ used unchanged.
 
 What this file adds is the fork the router's decline used to fall off the end
 of. In AIA, an utterance nothing matched is repeated back — "You said: …" — and
-that was M2's job, left undone. Here it goes to OpenAI with tools, and comes
+that was M2's job, left undone. Here it goes to the configured model with tools, and comes
 back as an answer, the weather, the news, a story, or a description of what the
 camera can see.
 
 Two paths, and the difference between them is the whole performance story:
 
     fast    wake → STT → phrase match (~9 ms) → Kodama/system → done
-    slow    wake → STT → declined → OpenAI (+ tools) → reply → Piper
+    slow    wake → STT → declined → Claude/OpenAI (+ tools) → reply → Piper
 
 Run it:
 
@@ -89,7 +89,7 @@ from aipi5.games.manager import GameManager
 from aipi5.games.voice import GameVoice
 from aipi5.kodama.launcher import AIPI5Player, KodamaLauncher
 from aipi5.llm import prompts
-from aipi5.llm.client import OpenAIClient
+from aipi5.llm import create_client
 from aipi5.llm.conversation import Conversation
 from aipi5.llm.tools import ToolBox
 from aipi5.photos.service import GooglePhotosService
@@ -174,7 +174,7 @@ def setup_logging() -> None:
         datefmt="%H:%M:%S",
     )
     for noisy in ("openwakeword", "numba", "urllib3", "httpx", "httpcore",
-                  "openai"):
+                  "openai", "anthropic"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
@@ -301,11 +301,11 @@ class Assistant:
 
         llm_off = (os.environ.get("AIPI5_NO_LLM") == "1"
                    or not settings.assistant.llm_enabled)
-        self.llm = None if llm_off else OpenAIClient(settings.openai,
-                                                     config_mod.credentials())
+        self.llm = None if llm_off else create_client(
+            settings.llm, config_mod.credentials(settings.llm.provider))
         self.vision = VisionDescriber(self.llm) if self.llm else None
-        self.conversation = Conversation(settings.openai.context_turns,
-                                         settings.openai.context_idle_s)
+        self.conversation = Conversation(settings.llm.context_turns,
+                                         settings.llm.context_idle_s)
 
         # ── the remote video call ────────────────────────────────────
         #
@@ -367,8 +367,8 @@ class Assistant:
             registry=self.registry,
             # The API's own web search, for a current fact with no local
             # provider. Off unless the YAML says otherwise — see
-            # `OpenAIConfig.web_search`.
-            web_search=settings.openai.web_search,
+            # `LLMConfig.web_search`.
+            web_search=settings.llm.web_search,
             # Built above, and injected rather than reached for. The tool calls
             # `VolumeControl.set()` and `BirthdayStore.save()` directly, which
             # is what keeps "there is no path from model output to a shell or a
@@ -964,13 +964,14 @@ class Assistant:
         `self.report` is built once, by `verify()`, at boot. Everything on the
         degraded banner across the top of the screen therefore describes the
         moment the assistant started and never changes — so a Pi that booted
-        before its network came up says "OpenAI unavailable" until it is
+        before its network came up says "model provider unavailable" until it is
         restarted, hours after the model started answering again. Measured:
         the API blocked at startup, unblocked a minute later, and the banner
         still there with the model reachable.
 
-        Only OpenAI is re-probed, deliberately. It is the check whose failure
-        is purely a network condition and whose probe is one cheap request.
+        Only the configured provider is re-probed, deliberately. It is the
+        check whose failure is purely a network condition and whose probe is
+        one cheap request.
         A camera or a microphone that was missing at boot is a physical change
         with its own recovery path, and re-running the whole preflight from a
         background thread would mean opening capture devices underneath the
@@ -979,7 +980,7 @@ class Assistant:
         if self.report is None:
             return
         for check in self.report.checks:
-            if check.ok or check.critical or check.name != "OpenAI":
+            if check.ok or check.critical or check.name != self.settings.llm.name:
                 continue
             if self.llm is None or not self.llm.available:
                 return
@@ -987,8 +988,8 @@ class Assistant:
             if ok:
                 check.ok, check.detail = True, detail
                 self._llm_ok, self._llm_detail = True, detail
-                log.info("OpenAI is answering again (%s); clearing the "
-                         "degraded banner", detail)
+                log.info("%s is answering again (%s); clearing the "
+                         "degraded banner", self.settings.llm.name, detail)
             return
 
     def publish(self, **extra) -> None:
@@ -1062,7 +1063,8 @@ class Assistant:
             "stt": self.stt.describe() if self.stt else {"engine": "not started"},
             "tts": self.speaker.describe() if self.speaker else [],
             "llm": self.llm.describe() if self.llm else {"available": False},
-            "credentials": config_mod.describe_credentials(),
+            "credentials": config_mod.describe_credentials(
+                self.settings.llm.provider),
             "audio_priority": self.audio.describe(),
             # One PipeWire sink sits after every playback stream, so this is
             # the level for games, calls, Kodama-Lite, browser media and both
@@ -1105,7 +1107,8 @@ class Assistant:
         The whole of the LLM integration is here, and it is short on purpose:
         assemble the facts the device already knows, pick a register, send,
         speak what comes back. Everything that could go wrong has been pushed
-        into `OpenAIClient`, which never raises and always returns a sentence.
+        into the configured model client, which never raises and always returns
+        a sentence.
         """
         if self.llm is None or not self.llm.available:
             return NO_LLM.get(language, NO_LLM["en"])
