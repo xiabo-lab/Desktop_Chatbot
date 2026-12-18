@@ -40,6 +40,7 @@ import logging
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -326,6 +327,24 @@ class Camera:
         #: files on tmpfs, but only this one is the one that was just asked
         #: about, and the page must not have to guess which by filename.
         self._last_capture: Capture | None = None
+        #: **On demand: the camera is closed whenever nothing is reading it.**
+        #: Every reader below opens it if it has to, and `release_if_unused`,
+        #: called once a second by housekeeping, closes it again
+        #: `idle_close_seconds` after the last read finished. A camera with its
+        #: light on and nobody looking through it is what this is for.
+        #:
+        #: `getattr` because tests build this from bare namespaces as well as
+        #: from `CameraConfig`; one without the field keeps the old behaviour.
+        self._on_demand = bool(getattr(cfg, "on_demand", False))
+        self._idle_close_s = float(getattr(cfg, "idle_close_seconds", 10.0))
+        #: Readers in flight and when the last one finished. Guarded by
+        #: `_use_lock` and never by `_lock`, so the idle closer can see a reader
+        #: that has announced itself but not yet reached the camera lock —
+        #: without that, a read starting on the very tick the closer fires
+        #: would find the handle gone and return nothing.
+        self._use_lock = threading.Lock()
+        self._users = 0
+        self._last_used = time.monotonic()
 
         if not cfg.enabled:
             self._error = "disabled in the configuration"
@@ -398,6 +417,13 @@ class Camera:
                     # in — a reclaim after a call, a replug — so the two flags
                     # can never disagree about whether there is a handle.
                     self._asleep = ""
+                    # Found again, whichever path got here. See `_mark_lost`:
+                    # on demand, the next reader is what looks for a camera
+                    # that went away, not a retry loop.
+                    self._lost_since = 0.0
+                    # The idle clock starts now, so a camera opened by somebody
+                    # who then reads nothing — the boot check — still closes.
+                    self._last_used = time.monotonic()
                     self._device = device
                     self._name = _sysfs_name(Path(device)) or "USB camera"
                     cadence = f"{self._fps:g} fps" if self._fps else "unknown fps"
@@ -537,7 +563,18 @@ class Camera:
                 return frame
 
     def available(self) -> bool:
-        return self._started
+        """Whether a reader can expect a frame: running, or asleep and able
+        to reopen.
+
+        Asleep counts. `capture_still` and the preview wake the camera
+        themselves, and the callers that ask this first — the describe tool,
+        the photo tool, the preview stream — used to refuse a sleeping camera
+        with "not available" without ever trying it. On demand, the camera is
+        asleep nearly all the time, so that refusal would have been the answer
+        to every question.
+        """
+        return self._started or (bool(self._asleep) and self.cfg.enabled
+                                 and not self._lent)
 
     @property
     def error(self) -> str | None:
@@ -605,6 +642,11 @@ class Camera:
         self._started = False
         self._lost_since = time.monotonic()
         self._last_attempt = 0.0
+        if self._on_demand:
+            # Asleep rather than merely gone: the next reader runs the search
+            # by name again, which is what finds a replugged Brio on its new
+            # node. See `retry_reclaim`.
+            self._asleep = f"lost ({why})"
         if capture is not None:
             try:
                 capture.release()
@@ -612,6 +654,11 @@ class Camera:
                 log.debug("releasing the lost camera failed", exc_info=True)
 
     def capture_still(self) -> Capture | None:
+        """A fresh frame, written to tmpfs as JPEG. See `_capture_still`."""
+        with self._in_use():
+            return self._capture_still()
+
+    def _capture_still(self) -> Capture | None:
         """A fresh frame, written to tmpfs as JPEG.
 
         Always fresh. Section 19 is explicit that an old image must not be
@@ -675,6 +722,11 @@ class Camera:
         return self._last_capture
 
     def frame(self):
+        """The current frame as an RGB numpy array, or None. See `_frame`."""
+        with self._in_use():
+            return self._frame()
+
+    def _frame(self):
         """The current frame as an RGB numpy array, or None.
 
         For the detector. RGB rather than the BGR OpenCV hands back, because
@@ -705,6 +757,11 @@ class Camera:
         return frame[:, :, ::-1]
 
     def preview_jpeg(self, max_width: int = PREVIEW_WIDTH) -> bytes | None:
+        """One preview frame as JPEG bytes. See `_preview_jpeg`."""
+        with self._in_use():
+            return self._preview_jpeg(max_width)
+
+    def _preview_jpeg(self, max_width: int = PREVIEW_WIDTH) -> bytes | None:
         """One frame as JPEG bytes, for the camera page's live preview.
 
         Separate from `capture_still` because nothing about it is a capture:
@@ -790,6 +847,57 @@ class Camera:
     # every reader below wakes it instead of failing — which is what keeps
     # "what do you see?" working while the screen is asleep, and keeps this from
     # becoming a flag that every caller has to remember to clear.
+
+    @contextmanager
+    def _in_use(self):
+        """Mark one read in flight, so the idle closer leaves the camera open.
+
+        Entered before `wake`, so a reader that arrives while the camera is
+        being closed either stops the close or waits for it and reopens.
+        """
+        with self._use_lock:
+            self._users += 1
+        try:
+            yield
+        finally:
+            with self._use_lock:
+                self._users -= 1
+                self._last_used = time.monotonic()
+
+    def release_if_unused(self, now: float | None = None) -> bool:
+        """On demand, close a camera nothing has read for a while.
+
+        Called once a second by `core/housekeeping.py`. True when this call
+        closed it. A no-op unless the configuration asked for an on-demand
+        camera, and for a lent one — a call, a game or hand control has the
+        device, and their own release is what gives it back.
+
+        Closed as *asleep*, not merely closed: the next reader reopens it by
+        itself, which is the whole contract — nothing that wants a picture has
+        to know the camera was ever off.
+        """
+        if not self._on_demand or not self.cfg.enabled:
+            return False
+        now = time.monotonic() if now is None else now
+        # Both locks, in this order, and readers never hold `_lock` while
+        # taking `_use_lock`, so this cannot deadlock against them.
+        with self._use_lock:
+            if self._users or now - self._last_used < self._idle_close_s:
+                return False
+            with self._lock:
+                if not self._started or self._lent or self._asleep:
+                    return False
+                why = f"nothing has read it for {self._idle_close_s:g}s"
+                self._asleep = why
+                capture, self._capture = self._capture, None
+                self._started = False
+        if capture is not None:
+            try:
+                capture.release()
+            except Exception:
+                log.debug("releasing the idle camera failed", exc_info=True)
+        log.info("camera closed: %s", why)
+        return True
 
     def sleep(self, why: str = "nobody is there") -> bool:
         """Close the handle, and reopen it when something next reads. Idempotent.
@@ -881,6 +989,16 @@ class Camera:
             if not self._lent:
                 return self._started
             borrower, self._lent = self._lent, ""
+            if self._on_demand:
+                # Nothing needs it just because the borrower is done. Hand it
+                # back closed; the next reader opens it, by which time the
+                # browser or the game has long since let go of the node — so
+                # the retry loop below, which exists because the first reopen
+                # after a call fails, is not needed at all.
+                self._asleep = f"given back by {borrower}"
+                log.info("camera given back by %s; it stays closed until "
+                         "something reads it", borrower)
+                return True
             self._reclaiming = borrower
             self._reclaim_until = time.monotonic() + RECLAIM_WINDOW_S
             self._last_attempt = 0.0
@@ -900,7 +1018,11 @@ class Camera:
         """
         with self._lock:
             if not self._reclaiming:
-                if self._lost_since:
+                # On demand, a lost camera is looked for by the next reader
+                # (`_mark_lost` leaves it asleep). Retrying here would reopen
+                # it with nothing to read it, which is the light this mode
+                # exists to keep off.
+                if self._lost_since and not self._on_demand:
                     return self._retry_lost_locked()
                 return self._started
             borrower = self._reclaiming
@@ -991,6 +1113,9 @@ class Camera:
             # reason — the settings page must be able to say "asleep because
             # nobody is there" rather than implying the Brio is broken.
             "asleep": self._asleep or None,
+            # Whether "asleep" is the normal state between reads rather than
+            # an idle stage. See `release_if_unused`.
+            "on_demand": self._on_demand,
             # Distinguishes "no camera was ever found" from "the camera was
             # working and the cable came out", which want different actions.
             "lost": bool(self._lost_since),

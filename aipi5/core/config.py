@@ -186,6 +186,16 @@ class CameraConfig:
     jpeg_quality: int = 80
     scratch: Path = Path("/dev/shm/aipi5-camera")
     warmup_ms: int = 400
+    #: Keep the camera closed unless something is reading it: a photo or a
+    #: description, the camera preview, a motion game, hand control or a call.
+    #: Person detection does not run in this mode, because reading the camera
+    #: twice a second forever is exactly the always-on camera this turns off;
+    #: the screensaver then times out from the last touch or wake word.
+    on_demand: bool = True
+    #: How long after the last read an on-demand camera is closed. Long enough
+    #: that a follow-up question does not pay for a reopen, short enough that
+    #: the light goes out while the person is still looking at it.
+    idle_close_seconds: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -915,6 +925,10 @@ def _from_mapping(raw: dict, source: Path | None) -> Settings:
             jpeg_quality=max(1, min(95, int(camera.get("jpeg_quality", 80)))),
             scratch=_path(camera.get("scratch"), Path("/dev/shm/aipi5-camera")),
             warmup_ms=max(0, int(camera.get("warmup_ms", 400))),
+            on_demand=bool(camera.get("on_demand", True)),
+            idle_close_seconds=_positive(
+                camera.get("idle_close_seconds", 10.0), 10.0,
+                "camera.idle_close_seconds"),
         ),
         person=PersonDetectionConfig(
             enabled=bool(person.get("enabled", True)),

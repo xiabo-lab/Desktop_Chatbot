@@ -323,7 +323,7 @@ class TestLendingTheCameraToACall(unittest.TestCase):
     def setUp(self):
         from aipi5.core.config import CameraConfig
         from aipi5.vision.camera import Camera
-        self.camera = Camera(CameraConfig(enabled=True))
+        self.camera = Camera(CameraConfig(enabled=True, on_demand=False))
         # Stand in for a device. `open()` is what contends for the node, so
         # that is what the fake controls.
         self.opens = 0
@@ -352,7 +352,7 @@ class TestLendingTheCameraToACall(unittest.TestCase):
         # keep trying for the node all through a call.
         from aipi5.core.config import CameraConfig
         from aipi5.vision.camera import Camera
-        camera = Camera(CameraConfig(enabled=True))
+        camera = Camera(CameraConfig(enabled=True, on_demand=False))
         camera._started = True
         camera.lend("a video call")
         self.assertFalse(camera.open(), "a lent camera must refuse to open")
@@ -452,7 +452,11 @@ class TestReleasingTheCameraWhileNobodyIsThere(unittest.TestCase):
     def test_sleeping_releases_the_device(self):
         self.assertTrue(self.camera.sleep("nobody is there"))
         self.assertTrue(self.camera.asleep)
-        self.assertFalse(self.camera.available())
+        self.assertFalse(self.camera.describe()["running"])
+        # Still *available*: the next reader reopens it. Answering "no" here
+        # is what had the describe and photo tools refuse a sleeping camera
+        # without ever trying it.
+        self.assertTrue(self.camera.available())
         self.assertEqual(self.releases, 1, "the handle has to actually be let go")
 
     def test_sleeping_twice_releases_once(self):
@@ -536,7 +540,7 @@ class TestTheCameraBeingUnplugged(unittest.TestCase):
     def setUp(self):
         from aipi5.core.config import CameraConfig
         from aipi5.vision.camera import Camera
-        self.camera = Camera(CameraConfig(enabled=True))
+        self.camera = Camera(CameraConfig(enabled=True, on_demand=False))
         self.present = True
         self.opens = 0
 
@@ -613,6 +617,107 @@ class TestTheCameraBeingUnplugged(unittest.TestCase):
         self.assertEqual(self.camera._lost_since, first,
                          "already-lost must be a no-op, or the backoff never "
                          "reaches its slow cadence")
+
+
+
+class TestTheCameraOnDemand(unittest.TestCase):
+    """Closed unless something is reading it.
+
+    The request: when the camera is not in use, stop it. Every reader opens it
+    on its own, and housekeeping calls `release_if_unused` once a second to
+    close it `idle_close_seconds` after the last read finished.
+    """
+
+    def setUp(self):
+        from aipi5.core.config import CameraConfig
+        from aipi5.vision.camera import Camera
+        self.camera = Camera(CameraConfig(enabled=True, on_demand=True,
+                                          idle_close_seconds=10.0))
+        self.opens = 0
+        self.releases = 0
+        outer = self
+
+        class FakeCapture:
+            def release(inner):
+                outer.releases += 1
+
+        def fake_open():
+            self.opens += 1
+            self.camera._capture = FakeCapture()
+            self.camera._started = True
+            self.camera._error = None
+            self.camera._asleep = ""
+            self.camera._lost_since = 0.0   # as the real `open` does
+            self.camera._last_used = time.monotonic()
+            return True
+
+        self.camera.open = fake_open
+        self.camera._read = lambda: None
+        fake_open()
+        self.opens = 0
+
+    def test_it_is_the_default(self):
+        from aipi5.core.config import CameraConfig
+        self.assertTrue(CameraConfig().on_demand)
+
+    def test_it_stays_open_while_recently_read(self):
+        self.camera.frame()
+        self.assertFalse(self.camera.release_if_unused(time.monotonic() + 5))
+        self.assertTrue(self.camera.describe()["running"])
+
+    def test_it_closes_once_nothing_has_read_it(self):
+        self.camera.frame()
+        self.assertTrue(self.camera.release_if_unused(time.monotonic() + 11))
+        self.assertEqual(self.releases, 1)
+        self.assertFalse(self.camera.describe()["running"])
+        self.assertTrue(self.camera.asleep)
+        self.assertTrue(self.camera.available(),
+                        "closed between reads must not read as missing")
+        # Once is enough; the next tick finds nothing to close.
+        self.assertFalse(self.camera.release_if_unused(time.monotonic() + 30))
+        self.assertEqual(self.releases, 1)
+
+    def test_the_next_read_opens_it_again(self):
+        self.camera.release_if_unused(time.monotonic() + 11)
+        self.camera.frame()
+        self.assertEqual(self.opens, 1)
+        self.assertTrue(self.camera.describe()["running"])
+
+    def test_a_read_in_flight_keeps_it_open(self):
+        with self.camera._in_use():
+            self.assertFalse(
+                self.camera.release_if_unused(time.monotonic() + 60))
+        self.assertTrue(self.camera.describe()["running"])
+
+    def test_a_lent_camera_is_left_to_its_borrower(self):
+        self.camera.lend("a video call")
+        self.assertFalse(self.camera.release_if_unused(time.monotonic() + 60))
+        self.assertTrue(self.camera.lent)
+
+    def test_giving_it_back_does_not_reopen_it(self):
+        self.camera.lend("AI Motion")
+        self.assertTrue(self.camera.reclaim())
+        self.assertFalse(self.camera.lent)
+        self.assertEqual(self.opens, 0, "nothing is reading it yet")
+        self.assertFalse(self.camera.reclaiming)
+        self.assertTrue(self.camera.available())
+
+    def test_a_lost_camera_is_looked_for_by_the_next_reader_not_a_loop(self):
+        with self.camera._lock:
+            self.camera._mark_lost("it stopped delivering frames")
+        self.camera.retry_reclaim(immediately=True)
+        self.assertEqual(self.opens, 0, "a retry would turn the light back on")
+        self.camera.frame()
+        self.assertEqual(self.opens, 1)
+        self.assertFalse(self.camera.lost)
+
+    def test_always_on_is_still_available(self):
+        from aipi5.core.config import CameraConfig
+        from aipi5.vision.camera import Camera
+        camera = Camera(CameraConfig(enabled=True, on_demand=False))
+        camera._started = True
+        camera._last_used = 0.0
+        self.assertFalse(camera.release_if_unused(time.monotonic() + 3600))
 
 
 if __name__ == "__main__":

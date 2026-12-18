@@ -164,6 +164,11 @@ class Housekeeping:
 
         self._guard("sweeping expired calls", self.assistant.call_hub.sweep)
         self._guard("retrying the camera", self.assistant.camera.retry_reclaim)
+        # On demand, the other half of the same job: a camera nothing has read
+        # for a few seconds is closed, so its light goes out. A no-op when the
+        # camera is configured always-on. See `Camera.release_if_unused`.
+        self._guard("closing the unused camera",
+                    self.assistant.camera.release_if_unused)
 
         # Two intervals, chosen by whether there is anything to go stale.
         due = self.weather_seconds if self._weather_ok else WEATHER_RETRY_S

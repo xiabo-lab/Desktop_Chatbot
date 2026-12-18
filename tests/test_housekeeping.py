@@ -47,8 +47,15 @@ class FakeAssistant:
                 outer._note("sweep")
 
         class Camera:
+            #: Not recorded in `calls`: the order the other jobs are asserted
+            #: in predates it. `TestTheUnusedCameraIsClosed` checks it alone.
+            closes = 0
+
             def retry_reclaim(self):
                 outer._note("retry_reclaim")
+
+            def release_if_unused(self):
+                type(self).closes += 1
 
         self.call_hub = Hub()
         self.camera = Camera()
@@ -89,6 +96,12 @@ class TestTick(unittest.TestCase):
         self.assertEqual(self.assistant.calls,
                          ["sweep", "retry_reclaim", "refresh_weather",
                           "on_call_change"])
+
+    def test_an_unused_camera_is_offered_the_close_every_tick(self):
+        before = self.assistant.camera.closes
+        self.keeper.tick(now=1000.0)
+        self.keeper.tick(now=1001.0)
+        self.assertEqual(self.assistant.camera.closes - before, 2)
 
     def test_publishing_happens_last(self):
         # `on_call_change` publishes, so it has to carry whatever the three

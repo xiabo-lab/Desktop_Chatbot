@@ -169,6 +169,19 @@ camera:
   # entirely; a named device is never second-guessed.
   device: auto
   name_hint: Brio
+  # **The camera is on demand: closed unless something is reading it.** It opens
+  # for a photo or "what do you see", the camera preview, a motion game, hand
+  # control or a video call, and closes `idle_close_seconds` after the last
+  # read — so its light is off whenever nobody is using it.
+  #
+  # The price is person detection, which is the one reader that never stops
+  # (twice a second, all day) and so does not run in this mode. The screensaver
+  # then counts from the last touch, wake word or call instead of from the room
+  # emptying — see `wake_grace_seconds` below — and walking up to the device
+  # no longer wakes it. Set this to false to bring presence detection back,
+  # with the camera open whenever somebody is in view.
+  on_demand: true
+  idle_close_seconds: 10
   # What the vision request is sent. Larger costs upload time on a domestic
   # connection and buys very little description quality.
   #
@@ -374,6 +387,9 @@ screensaver:
   timeout_seconds: 600
   display_off_seconds: 1800
 
+  # Only matters when `camera.on_demand` is false: an on-demand camera is already
+  # closed between reads, and there is no detector to park.
+  #
   # Give the camera back at the first idle stage, and take it again on activity.
   #
   #     one minute idle  -> the detector parks, the Brio is released
@@ -392,6 +408,9 @@ screensaver:
   # screensaver down by itself again, at the cost of the camera running all day.
   release_camera: true
 
+  # With an on-demand camera this is the whole idle countdown: the idle screen
+  # appears this long after the last touch, wake word or call.
+  #
   # How long the active UI stays up after a touch when the reopened camera has
   # not found anybody. It matches the normal ten-minute idle-screen delay; the
   # person who tapped may be standing outside the Brio's field of view.

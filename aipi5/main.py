@@ -531,9 +531,14 @@ class Assistant:
         # physical output alive; the fitted panel disconnects ILITEK-TOUCH
         # when HDMI output power is cut, so the final stage is a black layer
         # which can still receive and consume the first wake-only touch.
+        #
+        # Off for an on-demand camera. That camera is already closed between
+        # reads, and this stage's other half — reopening it on every touch so
+        # presence can look again — is the always-on camera that mode removes.
         self.idle_hardware = IdleHardware(
             self.camera, lambda: self.watcher,
-            enabled=settings.screensaver.release_camera)
+            enabled=(settings.screensaver.release_camera
+                     and not settings.camera.on_demand))
         self.display_power = DisplayPower(
             enabled=settings.screensaver.power_off_display)
 
@@ -631,12 +636,33 @@ class Assistant:
         if self.settings.camera.enabled:
             self.camera.open()
 
-        # Person detection needs the camera, so it is built after it and only
-        # when there is one. A detector polling a camera that never opened
-        # would run forever finding nothing and hold presence at UNKNOWN,
-        # which looks exactly like a broken detector.
-        detector = build_detector(self.settings.person)
-        if self.camera.available() and detector.available():
+        # **On demand, there is no person detection.** It is the one reader
+        # that never stops — twice a second, all day — so running it would
+        # keep the camera open exactly as before. The opened camera above only
+        # proves the Brio is there for the boot report; housekeeping closes it
+        # `idle_close_seconds` later.
+        #
+        # Without presence, nothing reports the room going quiet, and the
+        # screensaver's countdown only ever starts on activity. Starting it
+        # here is what lets a device that boots and is never touched still
+        # reach its idle screen; every touch, wake word and call restarts it.
+        if self.settings.camera.on_demand:
+            detector = None
+            if self.settings.camera.enabled:
+                log.info("person detection off: the camera runs only while "
+                         "something is using it; the screen sleeps %.0fs after "
+                         "the last touch or wake word",
+                         self.settings.screensaver.wake_grace_seconds)
+            self.screensaver.suppress(person_present=False)
+        else:
+            # Person detection needs the camera, so it is built after it and
+            # only when there is one. A detector polling a camera that never
+            # opened would run forever finding nothing and hold presence at
+            # UNKNOWN, which looks exactly like a broken detector.
+            detector = build_detector(self.settings.person)
+        if detector is None:
+            pass  # on demand: no watcher, see above
+        elif self.camera.available() and detector.available():
             self.watcher = PresenceWatcher(
                 self.camera, detector, self.tracker,
                 self.settings.person.interval_ms, on_change=self.on_presence)
@@ -715,7 +741,10 @@ class Assistant:
             stt=self.stt,
             speaker=(self.speaker is not None, ""),
             camera=(self.camera.available(), self._camera_detail()),
-            detector=(self.watcher is not None, ""),
+            detector=((True, "off — the camera is on demand; the screen "
+                       "sleeps after the last touch or wake word")
+                      if self.settings.camera.on_demand
+                      else (self.watcher is not None, "")),
             llm=(self._llm_ok, self._llm_detail or ""),
             wake=self.detector_wake,
             ui_started=self._ui_started,
