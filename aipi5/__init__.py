@@ -14,5 +14,7 @@ is reused rather than copied.
 
 __all__ = ["__version__"]
 
-# Keep the displayed AIPI5 release aligned with the AIA release it is built on.
-__version__ = "0.7.2"
+# AIPI5's own release, matching its `vX.Y.Z` git tag. Not AIA's: the startup
+# log and the settings page already show AIA's version beside this one, so
+# copying it here would only hide which AIPI5 is running.
+__version__ = "0.7.0"
